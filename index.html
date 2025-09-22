@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Định vị 2 điểm & điểm vuông góc — Camera + Canvas</title>
+<style>
+  html,body { height:100%; margin:0; font-family:system-ui,Segoe UI,Roboto,Arial; background:#111; color:#eee; }
+  .wrap { display:flex; flex-direction:column; height:100vh; gap:8px; padding:8px; box-sizing:border-box; }
+  .view { position:relative; flex:1; border-radius:10px; overflow:hidden; background:#000; }
+  video, canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button { padding:8px 12px; border-radius:8px; border: none; background:#1f6feb; color:white; cursor:pointer; }
+  button.secondary { background:#444; }
+  .info { font-size:13px; opacity:.9; }
+  .coords { font-family:monospace; font-size:13px; background:rgba(0,0,0,.4); padding:6px; border-radius:6px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="controls">
+      <button id="startBtn">Bật camera</button>
+      <button id="clearBtn" class="secondary">Xóa</button>
+      <button id="fixABBtn" class="secondary">Khóa A & B (tắt đặt lại)</button>
+      <div class="info">Hướng dẫn: Nhấn/click để đặt <strong>A</strong> (lần 1) và <strong>B</strong> (lần 2). Sau đó click để chọn điểm <strong>P</strong>. Hình chiếu vuông góc H sẽ được tính và vẽ.</div>
+      <div style="flex:1"></div>
+      <div class="coords" id="coords">A: - , B: - , P: - , H: -</div>
+    </div>
+
+    <div class="view" id="view">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="canvas"></canvas>
+    </div>
+
+    <div style="font-size:13px;color:#ccc">Lưu ý: Trình duyệt sẽ hỏi quyền truy cập camera. Cần mở trên HTTPS hoặc localhost (Google Sites không dùng được camera).</div>
+  </div>
+
+<script>
+(function(){
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const startBtn = document.getElementById('startBtn');
+  const clearBtn = document.getElementById('clearBtn');
+  const fixABBtn = document.getElementById('fixABBtn');
+  const coordsEl = document.getElementById('coords');
+  const view = document.getElementById('view');
+
+  let stream = null;
+  let dpr = window.devicePixelRatio || 1;
+
+  // Points in canvas coordinates
+  let A = null; 
+  let B = null;
+  let P = null;
+  let H = null;
+  let lockedAB = false;
+
+  const ctx = canvas.getContext('2d');
+
+  function setCanvasSize(){
+    const rect = view.getBoundingClientRect();
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    canvas.style.width = rect.width + 'px';
+    canvas.style.height = rect.height + 'px';
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    draw();
+  }
+
+  startBtn.addEventListener('click', async ()=>{
+    if (stream) { stopStream(); startBtn.textContent = 'Bật camera'; return; }
+    try {
+      // Thử dùng camera sau (mobile), nếu không có thì fallback sang bất kỳ camera
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      video.srcObject = stream;
+      startBtn.textContent = 'Tắt camera';
+    } catch(e){
+      alert('Không thể truy cập camera: ' + (e.message || e));
+      console.error(e);
+    }
+  });
+
+  function stopStream(){
+    if (!stream) return;
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    video.srcObject = null;
+  }
+
+  clearBtn.addEventListener('click', ()=>{
+    A = B = P = H = null;
+    lockedAB = false;
+    updateCoords();
+    draw();
+  });
+
+  fixABBtn.addEventListener('click', ()=>{
+    lockedAB = !lockedAB;
+    fixABBtn.textContent = lockedAB ? 'A & B đã khóa' : 'Khóa A & B (tắt đặt lại)';
+  });
+
+  window.addEventListener('resize', setCanvasSize);
+
+  function getPointerPos(evt){
+    const rect = canvas.getBoundingClientRect();
+    const x = (evt.clientX - rect.left);
+    const y = (evt.clientY - rect.top);
+    return { x, y };
+  }
+
+  canvas.addEventListener('pointerdown', (evt) => {
+    const pos = getPointerPos(evt);
+    if (!A) { if (!lockedAB) A = pos; else return; }
+    else if (!B) { if (!lockedAB) B = pos; else return; }
+    else {
+      P = pos;
+      H = projectPointOntoLine(P, A, B);
+    }
+    updateCoords();
+    draw();
+  });
+
+  function projectPointOntoLine(P, A, B) {
+    if (!A || !B) return null;
+    const vx = B.x - A.x;
+    const vy = B.y - A.y;
+    const wx = P.x - A.x;
+    const wy = P.y - A.y;
+    const denom = vx*vx + vy*vy;
+    if (denom === 0) return { x: A.x, y: A.y };
+    const t = (vx*wx + vy*wy) / denom;
+    return { x: A.x + t*vx, y: A.y + t*vy, t };
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.08)';
+    ctx.fillRect(0,0,canvas.width/dpr,canvas.height/dpr);
+    ctx.restore();
+
+    if (A && B) {
+      drawLine(A,B,4,'rgba(0,200,120,0.9)');
+      drawPoint(A,8,'#0ff','A');
+      drawPoint(B,8,'#ff6','B');
+    } else if (A) {
+      drawPoint(A,8,'#0ff','A');
+    }
+
+    if (P) drawPoint(P,6,'#fff','P');
+    if (H) {
+      drawPoint(H,6,'#f55','H');
+      if (P) drawLine(P,H,2,'rgba(255,80,80,0.9)', [5,5]);
+      if (A && B && P) drawRightAngleMarker(H, A, B);
+    }
+
+    if (A && B) {
+      const ext = 2000;
+      const vx = B.x - A.x, vy = B.y - A.y;
+      const p1 = { x: A.x - vx*ext, y: A.y - vy*ext };
+      const p2 = { x: A.x + vx*ext, y: A.y + vy*ext };
+      ctx.strokeStyle = 'rgba(0,200,120,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+  }
+
+  function drawPoint(pt, r=6, color='#fff', label=''){
+    ctx.beginPath();
+    ctx.fillStyle = color;
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI*2);
+    ctx.fill();
+    if (label) {
+      ctx.font = '14px sans-serif';
+      ctx.fillStyle = '#fff';
+      ctx.fillText(label, pt.x + r + 6, pt.y + 6);
+    }
+  }
+
+  function drawLine(p1,p2, width=2, color='#fff', dash=null){
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    if (dash) ctx.setLineDash(dash);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawRightAngleMarker(H, A, B) {
+    const ux = (B.x - A.x), uy = (B.y - A.y);
+    const mag = Math.hypot(ux,uy) || 1;
+    const ex = ux / mag, ey = uy / mag;
+    const px = -ey, py = ex;
+    const size = 16;
+    const p1 = { x: H.x + ex * (size/2), y: H.y + ey * (size/2) };
+    const p2 = { x: p1.x + px * (size/2), y: p1.y + py * (size/2) };
+    const p3 = { x: H.x + px * (size/2), y: H.y + py * (size/2) };
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.beginPath();
+    ctx.moveTo(H.x, H.y);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.lineTo(p3.x, p3.y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  function updateCoords(){
+    const fmt = (p) => p ? `(${Math.round(p.x)},${Math.round(p.y)})` : '-';
+    coordsEl.textContent = `A: ${fmt(A)}  ,  B: ${fmt(B)}  ,  P: ${fmt(P)}  ,  H: ${fmt(H)}`;
+  }
+
+  function init(){
+    setTimeout(setCanvasSize, 50);
+    (function loop(){ requestAnimationFrame(loop); draw(); })();
+  }
+  init();
+})();
+</script>
+</body>
+</html>
